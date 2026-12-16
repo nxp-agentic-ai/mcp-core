@@ -11,8 +11,10 @@
 
 from .search import register_search_tool
 from .ingest import register_ingest_tools
+from .ui import register_ui_tools
 
 __all__ = [
     "register_search_tool",
-    "register_ingest_tools"
+    "register_ingest_tools",
+    "register_ui_tools",
 ]

@@ -53,6 +53,7 @@ from .models import (
 )
 from .search import search_actions
 from .synthesis import (
+    call_timeout_error,
     example_from_openrpc,
     make_method_handler,
     openrpc_method_to_executable_action,
@@ -62,6 +63,8 @@ from .telemetry import (
     action_span,
     mark_span_error,
     namespaced_tool_name,
+    record_current_span_payload_sizes,
+    record_payload_sizes,
 )
 
 __all__ = [
@@ -74,6 +77,8 @@ __all__ = [
     "action_span",
     "mark_span_error",
     "namespaced_tool_name",
+    "record_current_span_payload_sizes",
+    "record_payload_sizes",
     "CANONICAL_SCHEMA_VERSION",
     "DEFAULT_SCHEMA_VERSION",
     "ErrorLabel",
@@ -82,6 +87,7 @@ __all__ = [
     "StandardizingServer",
     "action_parameters_from_openrpc",
     "build_envelope_validation_middleware",
+    "call_timeout_error",
     "canonical_code",
     "category_from_openrpc",
     "classify_error_type",

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nxp-mcp-knowledge"
-version = "2.0.0"
+version = "2.1.0"
 description = "Knowledge base MCP server with vector search powered by LanceDB"
 requires-python = ">=3.11,<3.15"
 dependencies = [
@@ -15,7 +15,15 @@ dependencies = [
   "beautifulsoup4>=4.14.3,<5",
   "pyarrow>=24.0.0,<25",
   "pymupdf>=1.27.2.3,<2",
+  # Local FastAPI/HTTP RPC layer over the existing LanceDB operations
+  # (nxp.mcp.knowledge.api_server). Installed unconditionally so the
+  # layer and its tests work out of the box.
+  "fastapi>=0.115.0,<1",
+  "uvicorn>=0.30.0,<1",
+  "anyio>=4.0.0,<5",
+  "httpx>=0.27.0,<1",
 ]
+
 
 [tool.setuptools]
 package-dir = {"nxp.mcp.knowledge" = "src"}
@@ -33,10 +41,19 @@ packages = [
   "nxp.mcp.knowledge.ingestion",
   "nxp.mcp.knowledge.ingestion.parsers",
   "nxp.mcp.knowledge.reranking",
+  "nxp.mcp.knowledge.api_server",
+  "nxp.mcp.knowledge.api_server.operations",
+  "nxp.mcp.knowledge.api_server.routers",
 ]
+
+# Built React UI staged by scripts/build_modules.py (src/ui_dist)
+[tool.setuptools.package-data]
+"nxp.mcp.knowledge" = ["ui_dist/*", "ui_dist/**/*"]
 
 [project.scripts]
 nxp-mcp-knowledge = "nxp.mcp.knowledge.main:main"
+nxp-mcp-knowledge-api = "nxp.mcp.knowledge.api_server.main:main"
+
 
 [project.entry-points."nxp.mcp.servers"]
 knowledge = "nxp.mcp.knowledge"

@@ -90,3 +90,8 @@ servers:
         rebuild_on_startup: false      # force full rebuild every server start (debug/recovery only)
 
       mutable: false
+      # Knowledge UI + API. In HTTP mode it is served on the MCP http host/port
+      # (see the top-level http block): http://<http.host>:<http.port>/ui/
+      # ui_server.host and ui_server.port are ignored here.
+      ui_server:
+        enabled: true

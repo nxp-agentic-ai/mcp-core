@@ -7,6 +7,25 @@ MCP Core is the shared foundation of the NXP MCP server suite - the infrastructu
 - LanceDB-backed knowledge base for offline semantic search over NXP tool documentation
 
 ---
+## v2.1.0 (16.12.2026)
+
+### Added
+
+- Knowledge base web UI: configuration overview, per-corpus chunk browsing and editing, and ANN index maintenance. The UI ships prebuilt inside the `nxp-mcp-knowledge` wheel and is enabled with `settings.ui_server.enabled: true`. Over stdio it is served on `ui_server.host`/`ui_server.port` (`http://127.0.0.1:8080/ui/` in the shipped `gateway.stdio.yaml`). When the gateway runs over HTTP, it is served on the MCP HTTP host/port under `/ui/`.
+- `kb_open_database_configuration` tool: opens the knowledge UI in the default browser. It is registered only when the UI is enabled and does not start the UI server.
+- Local HTTP/RPC API over the knowledge base operations (`nxp.mcp.knowledge.api_server`, `nxp-mcp-knowledge-api` entry point), with synchronous and asynchronous operations, progress reporting and cooperative cancellation. New dependencies: `fastapi`, `uvicorn`, `anyio`, `httpx`.
+- Running knowledge server instances are tracked in an `.instances` directory next to the configuration file.
+- Tool provisioning: InstallAnywhere, NSIS and optional standalone install providers, an install coordinator and an install status action (`nxp.mcp.shared.install`).
+- Telemetry: request/response payload sizes are recorded on the tool-call span (`record_current_span_payload_sizes`); `kb_search` and `kb_list_corpora` report them.
+- `RpcTimeoutError` in `nxp.mcp.shared.rpc` for JSON-RPC calls that time out.
+- Goose agent registration: the extension name now matches its ID.
+
+### Changed
+
+- `nxp.mcp.shared.install` reorganized into subpackages (`models`, `provider`, `installer`, `routing`, `source`). Package-level imports are kept for compatibility, except `build_install_from_artifact_action`, `register_install_provider`, `InstalledSnapshot`, `installer_suffix` and `package_manager_url`, which were removed or are no longer re-exported from `nxp.mcp.shared.install`.
+- LICENSE_ADDENDUM: wording correction in "Liability and Indemnification".
+
+---
 
 ## v2.0.0 (05.11.2026)
 

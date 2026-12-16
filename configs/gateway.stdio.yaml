@@ -84,3 +84,10 @@ servers:
         rebuild_on_startup: false      # force full rebuild every server start (debug/recovery only)
 
       mutable: false
+      # Knowledge UI + API. In stdio mode it is served on its own host/port below
+      # (http://<host>:<port>/ui/). In HTTP mode (see gateway.http.yaml) host and
+      # port are ignored and the UI is served on the MCP http host/port.
+      ui_server:
+        enabled: true
+        host: "127.0.0.1"
+        port: 8080

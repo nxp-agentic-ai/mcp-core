@@ -86,6 +86,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastmcp import FastMCP
 
+from nxp.mcp.shared import record_current_span_payload_sizes
 from nxp.mcp.knowledge.metadata import MCP_SERVER_NAME
 from nxp.mcp.knowledge.db.registry import KnowledgeStoreRegistry, UnknownGroupError, UnknownCorpusError
 from nxp.mcp.knowledge.reranking.base import RerankerProvider
@@ -399,7 +400,12 @@ def register_search_tool(
 
         # Higher score = more relevant (cosine similarity, or rerank score).
         merged.sort(key=lambda d: d["score"], reverse=True)
-        return merged[:top_k]
+        results = merged[:top_k]
+        record_current_span_payload_sizes(
+            request={"query": query, "top_k": top_k, "corpus": corpus},
+            response=results,
+        )
+        return results
 
     @server.tool(
         description=(
@@ -433,10 +439,12 @@ def register_search_tool(
         """
         grouped = registry.tables_by_group()
         # Preserve group registration order from registry.groups().
-        return [
+        listing = [
             {"corpora": group, "tables": grouped[group]}
             for group in registry.groups()
         ]
+        record_current_span_payload_sizes(response=listing)
+        return listing
 
 
 

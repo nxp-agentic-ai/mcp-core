@@ -33,7 +33,7 @@ from .engine import (
     register_detector,
 )
 from .models import S32DS_COMPONENT, DetectedTool, DetectorSpec
-from .scan import default_scan_roots, iter_install_dirs, parse_s32ds_version
+from .scan import default_scan_roots, iter_install_dirs, parse_s32ds_version, read_s32ds_version
 
 __all__ = [
     "DETECTORS",
@@ -49,5 +49,6 @@ __all__ = [
     "detect_one",
     "iter_install_dirs",
     "parse_s32ds_version",
+    "read_s32ds_version",
     "register_detector",
 ]

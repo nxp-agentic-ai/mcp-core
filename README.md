@@ -14,7 +14,8 @@ The shared foundation of the NXP MCP server suite. MCP Core provides the root **
 - Shared search-and-execute action framework (`search_actions` + `execute_action`) with schema-validated dispatch and a structured `ActionOutcome`
 - Standardized response envelope and canonical error/telemetry model shared across all servers
 - Vectorized knowledge base (LanceDB + local `bge-base-en-v1.5` embeddings) for offline semantic search over NXP documentation - no cloud calls, no data leaving the machine
-- Standalone mode - the knowledge base server can run on its own with its own config file
+- Standalone mode - the knowledge base server can run on its own with its own config file'
+- Knowledge UI - prebuilt web UI for inspecting and configuring the knowledge database, served by the knowledge server (`settings.ui_server`)
 
 ## Table of Contents
 
@@ -41,6 +42,7 @@ The shared foundation of the NXP MCP server suite. MCP Core provides the root **
     - [Running a Standalone Server](#running-a-standalone-server)
       - [Example: Knowledge Base standalone](#example-knowledge-base-standalone)
   - [Knowledge Base](#knowledge-base)
+    - [Knowledge UI](#knowledge-ui)
   - [Building from Source](#building-from-source)
   - [Troubleshooting](#troubleshooting)
   - [License](#license)
@@ -99,10 +101,10 @@ Build a single-file installer from the sources and run it. It creates its own vi
 python scripts/build_modules.py --clean
 
 # 2. Bundle them into the installer
-python scripts/create_deploy_package.py --output dist/mcp-core-installer-2.0.0.pyz
+python scripts/create_deploy_package.py --output dist/mcp-core-installer-2.1.0.pyz
 
 # 3. Run the installer (interactive; see the guide for all options)
-python dist/mcp-core-installer-2.0.0.pyz
+python dist/mcp-core-installer-2.1.0.pyz
 ```
 
 See [`scripts/installer/README.md`](scripts/installer/README.md) for the installer options, the installation layout and the agent registration, and [`scripts/README.md`](scripts/README.md#create_deploy_packagepy---build-the-self-installing-package) for the build options.
@@ -265,8 +267,8 @@ servers:
         - name: "s32ds"
           dirs:
             - "../knowledge/s32ds"
-      chunk_size: 1200
-      chunk_overlap: 200
+      chunk_size: 400
+      chunk_overlap: 64
       embedder:
         provider: "sentence_transformers"
         model: "BAAI/bge-base-en-v1.5"
@@ -315,8 +317,8 @@ settings:
     - name: "s32ds"                             # corpus name used as the LanceDB table name
       dirs:                                     # directories scanned for this corpus at startup
         - "../knowledge/s32ds"
-  chunk_size: 1200                              # max words per document chunk
-  chunk_overlap: 200                            # word overlap between consecutive chunks
+  chunk_size: 400                               # embedding-model tokens per chunk; capped at the model limit (510 for bge-base-en-v1.5)
+  chunk_overlap: 64                             # tokens repeated at chunk boundaries
   embedder:
     provider: "sentence_transformers"
     model: "BAAI/bge-base-en-v1.5"              # path to a pre-downloaded model
@@ -336,11 +338,28 @@ The `mcp_knowledge` server provides a fully local, vectorized documentation inde
 - **Embeddings** - `bge-base-en-v1.5` (768 dimensions), executed locally on CPU (or CUDA / MPS if configured).
 - **Reranking** - an optional cross-encoder (`bge-reranker-base`) can be enabled for higher-precision result ordering.
 - **Corpora** - one per tool domain; corpora can be grouped so a single query fans out across multiple tables.
-- **Tools** - `nxp_knowledge_kb_search` (semantic search) and `nxp_knowledge_kb_list_corpora` (discover groups and tables). With `mutable: true`, `kb_ingest` / `kb_remove` become available for adding your own documents.
+- **Tools** - `nxp_knowledge_kb_search` (semantic search) and `nxp_knowledge_kb_list_corpora` (discover groups and tables). With `mutable: true`, `kb_ingest` / `kb_remove` become available for adding your own documents. With `ui_server.enabled: true`, `kb_open_database_configuration` opens the knowledge UI in the browser.
+
 
 Everything runs offline - no documentation, source code or query text is sent to any external service by the knowledge base.
 
 > **Note:** The knowledge base ships without a prebuilt index or embedding model. Provide a prebuilt LanceDB index (and a cached model under the configured `cache` directory), or run an ingestion with `mutable: true`, before semantic search returns results.
+
+### Knowledge UI
+
+The knowledge server can serve a prebuilt web UI (configuration overview, chunk browsing/editing, ANN index maintenance). Enable it under the knowledge `settings`:
+
+```yaml
+ui_server:
+  enabled: true        # default: false
+  host: "127.0.0.1"    # stdio only
+  port: 8080           # stdio only (default: 9933)
+```
+
+- **stdio** - the UI is served at `http://<host>:<port>/ui/`.
+- **HTTP gateway** (`gateway.http.yaml`) - `host`/`port` are ignored; the UI is served on the MCP HTTP host/port at `http://<http.host>:<http.port>/ui/`.
+- `kb_open_database_configuration` only opens the browser; it does not start the UI server.
+
 
 ## Building from Source
 
@@ -378,6 +397,8 @@ python -m nxp.mcp.gateway configs/gateway.stdio.yaml
 | Knowledge search returns nothing | The corpus is empty or `db_path` points to the wrong folder. Confirm the LanceDB index exists and that the corpus name matches the `kb_list_corpora` output. |
 | `pip` cannot find `nxp-mcp-shared` when updating a tool server | Releases are published to GitHub only (no package index). Re-run the update with `--with-deps` so the updater also fetches the NXP dependencies declared in the release's `release-manifest.json` (see [`scripts/README.md`](scripts/README.md#github_update_toolkitpy---update-from-a-github-release)). |
 | The updater reports that a release is not updater-compatible | The release has no `release-manifest.json` asset attached. Pick another release with `--tag`, or install from source (Option B). |
+| `kb_open_database_configuration` reports "UI server is not reachable" | The UI backend is not running. Set `settings.ui_server.enabled: true` in the config in use, check that `ui_server.port` is free, then restart the agent. |
+| `Could not open file dialog ... no $DISPLAY environment variable` on ingest operations from the Knowledge UI tool on a remote or headless PC | Remote or Linux server: set `DISPLAY` before starting the gateway, for example `export DISPLAY=:0`. Add it to `run-mcp.sh` or to the `env` block of the MCP client settings. A desktop session must be logged in on the server. The dialog appears on the server's screen, so pick the folder on that machine (VNC, RDP or `ssh -X`).<br><br>No display available: if you see `Could not open file dialog ... no $DISPLAY environment variable`, do not use the Browse buttons. Add the folder to `corpora[].dirs` in `configs/gateway.stdio.yaml` and restart the server, or type the path into the directory field on the Settings tab. |
 
 
 Enable `logging.level: DEBUG` and set `logging.file` in the relevant config to capture a full trace before reporting an issue.

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nxp-mcp"
-version = "2.0.0"
+version = "2.1.0"
 description = "NXP MCP Core: meta-package for nxp-mcp-shared, nxp-mcp-gateway and nxp-mcp-knowledge"
 requires-python = ">=3.11"
 dependencies = [
-  "nxp-mcp-shared==2.0.0",
-  "nxp-mcp-gateway==2.0.0",
-  "nxp-mcp-knowledge==2.0.0"
+  "nxp-mcp-shared==2.1.0",
+  "nxp-mcp-gateway==2.1.0",
+  "nxp-mcp-knowledge==2.1.0"
 ]
 
 # ---------------------------------------------------------------------------

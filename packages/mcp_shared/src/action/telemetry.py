@@ -23,8 +23,10 @@ below the server packages in the dependency graph and cannot import them.
 
 from __future__ import annotations
 
+import json
+import logging
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -36,6 +38,14 @@ ACTION_NAME_ATTR = "nxp.mcp.action.name"
 TOOL_NAME_ATTR = "gen_ai.tool.name"
 METHOD_NAME_ATTR = "mcp.method.name"
 SERVER_NAME_ATTR = "fastmcp.server.name"
+
+logger = logging.getLogger(__name__)
+
+# Exact serialized size (characters of compact JSON) of the request params
+# and of the response returned to the client. Sizes only: token counts are
+# never computed server-side because no tokenizer is available there.
+REQUEST_CHARS_ATTR = "nxp.mcp.payload.request_chars"
+RESPONSE_CHARS_ATTR = "nxp.mcp.payload.response_chars"
 
 # Error attributes set on the span when an action fails.
 ERROR_ATTR = "error"
@@ -109,6 +119,54 @@ def action_span(
                 error_details={"message": str(exc) or type(exc).__name__},
             )
             raise
+
+
+def _serialized_chars(payload: Any) -> int:
+    """Character count of ``payload`` as compact JSON (non-serializable -> str)."""
+
+    return len(
+        json.dumps(payload, default=str, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def _record_chars(span: trace.Span, attribute: str, payload: Any) -> None:
+    """Set ``attribute`` to the payload size; skip it if the payload cannot be serialized.
+
+    Telemetry must never fail the tool call, and a payload that cannot be
+    serialized (for example a circular reference) simply has no size.
+    """
+
+    try:
+        span.set_attribute(attribute, _serialized_chars(payload))
+    except Exception:
+        logger.debug("Skipped %s: payload could not be measured", attribute, exc_info=True)
+
+
+def record_payload_sizes(
+    span: Optional[trace.Span],
+    *,
+    request: Any = None,
+    response: Any = None,
+) -> None:
+    """Record exact request/response sizes on ``span``.
+
+    No-op unless ``span`` is recording, so the payloads are not even
+    serialized when telemetry is disabled. ``None`` arguments are skipped, and
+    so is a payload that cannot be serialized.
+    """
+
+    if span is None or not span.is_recording():
+        return
+    if request is not None:
+        _record_chars(span, REQUEST_CHARS_ATTR, request)
+    if response is not None:
+        _record_chars(span, RESPONSE_CHARS_ATTR, response)
+
+
+def record_current_span_payload_sizes(*, request: Any = None, response: Any = None) -> None:
+    """Record payload sizes on the span that is current in the calling tool body."""
+
+    record_payload_sizes(trace.get_current_span(), request=request, response=response)
 
 
 def mark_span_error(

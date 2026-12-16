@@ -24,7 +24,7 @@ import logging
 from pathlib import Path
 from collections.abc import Iterable
 
-from .store import KnowledgeStore
+from .store import KnowledgeStore, READ_CONSISTENCY_INTERVAL
 from nxp.mcp.knowledge.embeddings.base import EmbedderProvider
 from nxp.mcp.knowledge.metadata import MCP_SERVER_NAME
 
@@ -56,14 +56,14 @@ class KnowledgeStoreRegistry:
         self,
         db_path: str,
         embedder: EmbedderProvider,
-        corpora: Iterable[Tuple[str, str | None]] = (),
+        corpora: Iterable[tuple[str, str | None]] = (),
     ) -> None:
         import lancedb  # lazy import - only needed at runtime
 
         self._db_path = db_path
         self._embedder = embedder
         Path(db_path).mkdir(parents=True, exist_ok=True)
-        self._db = lancedb.connect(db_path)
+        self._db = lancedb.connect(db_path, read_consistency_interval=READ_CONSISTENCY_INTERVAL)
 
         self._stores: dict[str, KnowledgeStore] = {}
         # Track configured corpus names (in registration order) and the group
@@ -131,6 +131,81 @@ class KnowledgeStoreRegistry:
         """Return the sole configured corpus name, or ``None`` if not exactly one."""
         return self._configured[0] if len(self._configured) == 1 else None
 
+    def db_table_names(self) -> list[str]:
+        """Return every table physically present in the LanceDB directory."""
+        return sorted(self._db.table_names(limit=100_000))
+
+    def undefined_table_names(self) -> list[str]:
+        """Return DB tables that are not declared in the configuration."""
+        configured = set(self._configured)
+        return [n for n in self.db_table_names() if n not in configured]
+
+    def table_info(self, name: str) -> dict:
+        """Return ``{name, row_count}`` for any physical table (defined or not)."""
+        try:
+            rows = int(self._db.open_table(name).count_rows())
+        except Exception:  # noqa: BLE001
+            rows = 0
+        return {"name": name, "row_count": rows}
+
+    def create_table_like(self, source: str, new_name: str) -> dict:
+        """Create an empty table *new_name* with the schema of table *source*.
+
+        *source* may be any physical table. The new table is NOT added to the
+        configured corpora (it remains "not defined in configuration").
+
+        Raises:
+            ValueError: invalid name, name already exists, or unknown source.
+        """
+        import re
+
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}", new_name or ""):
+            raise ValueError(
+                "Invalid table name: use letters, digits, '_', '-', '.' (max 128 chars)"
+            )
+        existing = set(self.db_table_names())
+        if new_name in existing:
+            raise ValueError(f"Table {new_name!r} already exists")
+        if source not in existing:
+            raise ValueError(f"Unknown source table {source!r}")
+        schema = self._db.open_table(source).schema
+        self._db.create_table(new_name, schema=schema)
+        return {"name": new_name, "source": source}
+
+    def drop_table(self, name: str) -> dict:
+        """Physically delete table *name* from the database.
+
+        Only tables that are NOT declared in the configuration may be dropped.
+
+        Raises:
+            ValueError: table is configured, or does not exist.
+        """
+        if name in self._configured:
+            raise ValueError(
+                f"Table {name!r} is defined in the configuration; remove it from the configuration first"
+            )
+        if name not in self.db_table_names():
+            raise ValueError(f"Unknown table {name!r}")
+        self._db.drop_table(name)
+        self._stores.pop(name, None)
+        return {"name": name}
+
+
+    def add_configured(self, name: str, group: str | None = None) -> None:
+        """Declare an existing table as a configured corpus (runtime only)."""
+        if name in self._configured:
+            raise ValueError(f"Corpus {name!r} is already configured")
+        self._configured.append(name)
+        self._group_of[name] = group if group else name
+        self._stores.pop(name, None)  # re-materialize with the new group
+
+    def remove_configured(self, name: str) -> None:
+        """Undeclare a corpus (runtime only); the table itself is untouched."""
+        if name not in self._configured:
+            raise UnknownCorpusError(f"Unknown corpus {name!r}")
+        self._configured.remove(name)
+        self._group_of.pop(name, None)
+        self._stores.pop(name, None)
 
     # ------------------------------------------------------------------
     # Resolution
@@ -161,6 +236,34 @@ class KnowledgeStoreRegistry:
             )
         return store
 
+    def get_any(self, name: str) -> KnowledgeStore:
+        """Like :meth:`get`, but also accepts tables present in the DB that are
+        not declared in the configuration ("undefined" tables).
+
+        Undefined tables are materialized with ``group == name`` and are NOT
+        added to the configured corpora. The table must carry the knowledge
+        schema (``source_hash`` and ``vector`` columns); otherwise it is
+        refused so that :class:`KnowledgeStore` never drops a foreign table.
+        """
+        if name in self._configured:
+            return self.get(name)
+        store = self._stores.get(name)
+        if store is not None:
+            return store
+        if name not in self.db_table_names():
+            raise UnknownCorpusError(f"Unknown table {name!r}")
+        cols = set(self._db.open_table(name).schema.names)
+        missing = {"id", "source", "chunk_index", "text", "vector", "source_hash"} - cols
+        if missing:
+            raise UnknownCorpusError(
+                f"Table {name!r} is not a knowledge table (missing columns: {sorted(missing)})"
+            )
+        store = KnowledgeStore(
+            collection=name, embedder=self._embedder, connection=self._db, group=name
+        )
+        self._stores[name] = store
+        return store
+
     def get_by_group(self, group: str) -> list[KnowledgeStore]:
         """Return the list of :class:`KnowledgeStore` belonging to *group*.
 
@@ -189,7 +292,7 @@ class KnowledgeStoreRegistry:
         - Otherwise raises :class:`UnknownCorpusError`.
         """
         if name is not None:
-            return self.get(name)
+            return self.get_any(name)
         default = self.default()
         if default is None:
             raise UnknownCorpusError(
@@ -204,3 +307,70 @@ class KnowledgeStoreRegistry:
         This forces materialization of every store; use sparingly.
         """
         return [(name, self.get(name)) for name in self._configured]
+
+    # ------------------------------------------------------------------
+    # Chunk browsing/editing pass-throughs (knowledge_ui support)
+    # ------------------------------------------------------------------
+    #
+    # These resolve *corpus* via :meth:`get` (raising UnknownCorpusError on
+    # an unconfigured name) and delegate to the matching KnowledgeStore
+    # method. They exist purely for symmetry/convenience so callers that
+    # only hold a registry (not an already-resolved store) have a direct
+    # one-call path, mirroring how kb_search already resolves through the
+    # registry rather than requiring callers to call .get() themselves.
+
+    def list_chunks(
+        self,
+        corpus: str,
+        filter_text: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict:
+        """Return a page of chunks for *corpus*. See :meth:`KnowledgeStore.list_chunks`.
+
+        Raises:
+            UnknownCorpusError: if *corpus* is not a registered corpus.
+        """
+        store = self.get(corpus)
+        return store.list_chunks(filter_text=filter_text, offset=offset, limit=limit)
+
+    def get_chunk(self, corpus: str, chunk_id: str) -> dict | None:
+        """Return a single chunk from *corpus*. See :meth:`KnowledgeStore.get_chunk`.
+
+        Raises:
+            UnknownCorpusError: if *corpus* is not a registered corpus.
+        """
+        store = self.get(corpus)
+        return store.get_chunk(chunk_id)
+
+    def update_chunk_text(self, corpus: str, chunk_id: str, text: str, chunk_fn=None) -> dict:
+        """Update a chunk's text in *corpus*. See :meth:`KnowledgeStore.update_chunk_text`.
+
+        *chunk_fn* is forwarded unchanged (e.g. ``IngestionPipeline.chunk``) so
+        callers get the same single-chunk size check as the HTTP operation.
+
+        Raises:
+            UnknownCorpusError: if *corpus* is not a registered corpus.
+            KeyError: if *chunk_id* does not exist in *corpus*.
+            ValueError: if *chunk_fn* is given and *text* needs more than one chunk.
+        """
+        store = self.get(corpus)
+        return store.update_chunk_text(chunk_id, text, chunk_fn=chunk_fn)
+
+    def delete_chunk(self, corpus: str, chunk_id: str) -> bool:
+        """Delete a chunk from *corpus*. See :meth:`KnowledgeStore.delete_chunk`.
+
+        Raises:
+            UnknownCorpusError: if *corpus* is not a registered corpus.
+        """
+        store = self.get(corpus)
+        return store.delete_chunk(chunk_id)
+
+    def corpus_schema(self, corpus: str) -> dict:
+        """Return the schema/row-count snapshot for *corpus*. See :meth:`KnowledgeStore.schema_info`.
+
+        Raises:
+            UnknownCorpusError: if *corpus* is not a registered corpus.
+        """
+        store = self.get(corpus)
+        return store.schema_info()

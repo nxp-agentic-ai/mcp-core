@@ -11,6 +11,6 @@
 
 """Generic JSON-RPC 2.0 client shared across MCP servers."""
 
-from .client import RpcClient, RpcError
+from .client import RpcClient, RpcError, RpcTimeoutError
 
-__all__ = ["RpcClient", "RpcError"]
+__all__ = ["RpcClient", "RpcError", "RpcTimeoutError"]

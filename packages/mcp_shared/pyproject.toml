@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nxp-mcp-shared"
-version = "2.0.0"
+version = "2.1.0"
 description = "Shared infrastructure for MCP monorepo (config, bootstrap, models, action protocol)"
 requires-python = ">=3.11,<3.15"
 dependencies = [
@@ -29,6 +29,13 @@ packages = [
   "nxp.mcp.shared.config",
   "nxp.mcp.shared.detect",
   "nxp.mcp.shared.install",
+  "nxp.mcp.shared.install.installer",
+  "nxp.mcp.shared.install.models",
+  "nxp.mcp.shared.install.models.framework",
+  "nxp.mcp.shared.install.models.installer",
+  "nxp.mcp.shared.install.provider",
+  "nxp.mcp.shared.install.routing",
+  "nxp.mcp.shared.install.source",
   "nxp.mcp.shared.models",
   "nxp.mcp.shared.rpc",
 ]

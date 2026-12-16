@@ -59,4 +59,5 @@ def load_gateway_config(path: str | None = None) -> GatewayConfig:
         http=HttpSettings(**http_data) if http_data is not None else None,
         servers=data.get("servers", {}),
         base_dir=base_dir,
+        config_file_path=p,
     )

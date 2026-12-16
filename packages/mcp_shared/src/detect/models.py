@@ -34,6 +34,10 @@ S32DS_COMPONENT = "s32ds"
 # name carries no version, which is not an error - the install is still valid.
 VersionParser = Callable[[str], tuple[tuple[int, ...], str]]
 
+# Same contract, but receives the install root so the version can be read from
+# files inside it.
+PathVersionParser = Callable[[Path], tuple[tuple[int, ...], str]]
+
 # Where to start looking. A callable is evaluated per detection run so that
 # environment changes are picked up without re-importing anything.
 RootsProvider = Callable[[], Sequence[Path]]
@@ -99,6 +103,8 @@ class DetectorSpec:
     # means the search base is itself the installation.
     dir_pattern: str = ""
     version_from: VersionParser | None = None
+    # Takes precedence over ``version_from`` when set.
+    version_from_path: PathVersionParser | None = None
 
     # Any one of these existing proves the install. Empty = directory-backed.
     executables: tuple[str, ...] = ()

@@ -25,21 +25,23 @@ Design Studio itself.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from ..detect import S32DS_COMPONENT
-from .base import InstallProvider
-from .models import (
+from ...detect import S32DS_COMPONENT
+from ..models import (
+    ArtifactKind,
     InstallDelivery,
     InstallMethod,
     InstalledSnapshot,
     InstallOffer,
     InstallPlan,
 )
-from .source import ArtifactKind, ResolvedSource, classify_artifact
+from ..provider import InstallProvider
+from ..source import ResolvedSource, classify_artifact
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,67 @@ class InstallProviderRegistry:
             raise ValueError(f"Duplicate install provider '{name}'")
         self._providers[name] = provider
         return provider
+
+    def add(self, *provider_classes: type[InstallProvider]) -> None:
+        """Register provider classes, one cached instance per class.
+
+        Adding a class again is a no-op. A different class under an existing
+        provider name, or a second p2 provider, is an error.
+        """
+
+        for cls in provider_classes:
+            existing = self._providers.get(cls.PROVIDER)
+            if existing is not None:
+                if type(existing) is cls:
+                    continue
+                raise ValueError(f"Duplicate install provider '{cls.PROVIDER}'")
+            instance = cls()
+            if self.is_p2(instance) and self._p2_provider() is not None:
+                raise ValueError("Only one p2 update-site provider may be registered")
+            self._providers[cls.PROVIDER] = instance
+
+    @staticmethod
+    def is_p2(provider: InstallProvider) -> bool:
+        return any(offer.method is InstallMethod.P2_UPDATE_SITE for offer in provider.offers())
+
+    def _p2_provider(self) -> InstallProvider | None:
+        return next((p for p in self._providers.values() if self.is_p2(p)), None)
+
+    def patterns_for(self, component: str) -> tuple[str, ...]:
+        """Filename patterns of the non-p2 providers that deliver ``component``."""
+
+        patterns: list[str] = []
+        for provider in self._providers.values():
+            if any(
+                offer.component == component and offer.method is not InstallMethod.P2_UPDATE_SITE
+                for offer in provider.offers()
+            ):
+                patterns.extend(provider.ARTIFACT_PATTERNS)
+        return tuple(patterns)
+
+    def fallback_for(self, path: str | None) -> InstallProvider | None:
+        """The provider that takes installers no other provider recognises."""
+
+        from ..source.source import looks_like_update_site
+
+        if not path:
+            return None
+        target = Path(path)
+        is_exe = target.is_file() and target.suffix.lower() == ".exe"
+        if not (is_exe or (target.is_dir() and not looks_like_update_site(target))):
+            return None
+        return next(
+            (p for p in self._providers.values() if p.FALLBACK_FOR_UNKNOWN_EXE), None
+        )
+
+    def p2_offer_for(self, component: str) -> InstallOffer | None:
+        """The registered p2 provider's offer, applied to ``component``."""
+
+        provider = self._p2_provider()
+        if provider is None:
+            return None
+        offer = next(o for o in provider.offers() if o.method is InstallMethod.P2_UPDATE_SITE)
+        return dataclasses.replace(offer, component=component, rank=11)
 
     def get(self, provider: str) -> InstallProvider | None:
         return self._providers.get(provider)
@@ -273,12 +336,3 @@ class InstallProviderRegistry:
 
 # Process-wide registry every product package registers into.
 INSTALL_PROVIDERS = InstallProviderRegistry()
-
-
-def register_install_provider(
-    provider_cls: type[InstallProvider],
-) -> type[InstallProvider]:
-    """Class decorator registering a provider into :data:`INSTALL_PROVIDERS`."""
-
-    INSTALL_PROVIDERS.register(provider_cls())
-    return provider_cls

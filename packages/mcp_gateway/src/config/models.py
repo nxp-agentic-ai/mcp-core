@@ -49,3 +49,4 @@ class GatewayConfig:
     http: HttpSettings | None = None
     servers: dict = field(default_factory=dict)
     base_dir: Path | None = None
+    config_file_path: Path | None = None

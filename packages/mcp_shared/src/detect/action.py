@@ -59,8 +59,7 @@ def build_detect_action(
                 "installed, which S32 Design Studio / 'DS' versions exist, or where a "
                 "tool lives. Pass the returned 'installed' map into tool.install_offers "
                 "to get install options for what is missing. To actually install, "
-                "upgrade or provision a tool, use tool.install_from_artifact or "
-                "tool.install and read the 's32ds-install-tools' skill first."
+                "upgrade or provision a tool, use tool.install and read the 's32ds-install-tools' skill first."
             ),
             params=(
                 ActionParameter(
@@ -84,7 +83,7 @@ def build_detect_action(
                     },
                 ),
             ),
-            category="inspect",
+            category="install_tool",
             example={"params": {"component": "s32ds"}},
             workflow_hints=(
                 "A component reported with known=false has no detector registered; "

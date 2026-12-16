@@ -53,6 +53,36 @@ class RpcError(Exception):
 		return {"ok": False, "error": self.message, "code": self.code, "data": self.data}
 
 
+class RpcTimeoutError(TimeoutError):
+	"""Raised when the server does not answer one call within its timeout.
+
+	Only raised once the request has been sent and the client is waiting for
+	the response. This is NOT a connection failure: the request reached a live
+	server and the server may still be working on it, so the call may complete
+	after this error is raised. Callers must therefore not treat it as "the
+	server went away" (no reconnect, no automatic resend of the same request).
+
+	A timeout while CONNECTING is deliberately not reported this way: the
+	request never reached the server, so it stays an ordinary ConnectionError.
+	This matters on Windows, where connecting to a closed localhost port with
+	a short timeout ends in a connect timeout rather than a refusal.
+
+	It subclasses the builtin :class:`TimeoutError` (and so ``OSError``) so
+	existing readiness checks that catch ``OSError`` keep treating a slow
+	server as "not ready", while code that needs to tell a timeout apart from
+	a dropped connection can catch this class explicitly.
+	"""
+
+	def __init__(self, method: str, timeout: float, url: str):
+		super().__init__(
+			f"No response to '{method}' from {url} within {timeout:g}s "
+			"(per-call JSON-RPC timeout)."
+		)
+		self.method = method
+		self.timeout = timeout
+		self.url = url
+
+
 class RpcClient:
 	"""
 	Synchronous JSON-RPC 2.0 client with OpenRPC discovery.
@@ -101,6 +131,7 @@ class RpcClient:
 		self._spec: Optional[dict] = None
 		self._method_index: dict[str, dict] = {}
 		self._method_details: dict[str, dict] = {}
+		self._source_id: Optional[str] = None
 
 	# ------------------------------------------------------------------ public
 
@@ -158,6 +189,7 @@ class RpcClient:
 			self._spec = None
 			self._method_index = {}
 			self._method_details = {}
+			self._source_id = None
 		self._logger.info("RPC client repointed to %s", self._url)
 		return {"ok": True, "port": self._port, "url": self._url}
 
@@ -176,6 +208,9 @@ class RpcClient:
 		out.sort(key=lambda m: m.get("name", ""))
 		return out
 
+	def get_source_id(self) -> Optional[str]:
+		return self._source_id
+
 	def has_method(self, name: str) -> bool:
 		self._ensure_discovered()
 		return name in self._method_details
@@ -189,6 +224,9 @@ class RpcClient:
 		  RpcError: the server returned an error envelope.
 		  ValueError: client-side validation failed (missing required param,
 		              wrong type).
+		  RpcTimeoutError: no response within the per-call timeout. The
+		              server may still complete the call; do not resend it
+		              blindly.
 		  ConnectionError: the server could not be reached.
 		"""
 		self._ensure_discovered()
@@ -213,6 +251,7 @@ class RpcClient:
 
 	def _install_spec(self, spec: dict) -> None:
 		methods = spec.get("methods", []) if isinstance(spec, dict) else []
+		source_id = spec.get("source_id", None) if isinstance(spec, dict) else None
 		index: dict[str, dict] = {}
 		details: dict[str, dict] = {}
 		for m in methods:
@@ -229,6 +268,7 @@ class RpcClient:
 			self._method_index = index
 			self._method_details = details
 			self._spec = spec
+			self._source_id = source_id
 
 	def _effective_timeout(self, method: str, params: dict) -> int:
 		"""
@@ -302,7 +342,8 @@ class RpcClient:
 	def _raw_call(self, method: str, params: Optional[dict], timeout: int) -> Any:
 		"""
 		Send one JSON-RPC request and return its ``result``. Raises ``RpcError``
-		on JSON-RPC errors, ``ConnectionError`` on transport failures.
+		on JSON-RPC errors, ``RpcTimeoutError`` when no response arrives within
+		*timeout*, and ``ConnectionError`` on other transport failures.
 		"""
 		req: dict[str, Any] = {
 			"jsonrpc": _JSONRPC_VERSION,
@@ -325,6 +366,12 @@ class RpcClient:
 		try:
 			with urllib.request.urlopen(http_req, timeout=timeout) as resp:
 				raw = resp.read()
+		except TimeoutError as e:
+			# urllib wraps every error from the connect/send phase in URLError
+			# (handled below), so a BARE TimeoutError can only come from
+			# waiting for the response: the server has the request and may
+			# still complete it.
+			raise RpcTimeoutError(method, timeout, self._url) from e
 		except urllib.error.HTTPError as e:
 			# The server still returns 200 for JSON-RPC errors; HTTPError here
 			# means a transport-level issue (e.g. 405). Try to parse a body.
@@ -337,6 +384,9 @@ class RpcClient:
 				+ (f" body={err_body}" if err_body is not None else "")
 			) from e
 		except urllib.error.URLError as e:
+			# Includes a timeout while connecting or sending. The request did
+			# not reach the server, so this stays a ConnectionError (safe to
+			# recover from and resend), never an RpcTimeoutError.
 			raise ConnectionError(
 				f"JSON-RPC server not reachable at {self._url}: {e.reason}"
 			) from e

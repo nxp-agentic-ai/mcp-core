@@ -26,6 +26,7 @@ __all__ = [
     "default_scan_roots",
     "iter_install_dirs",
     "parse_s32ds_version",
+    "read_s32ds_version",
 ]
 
 
@@ -70,9 +71,34 @@ def iter_install_dirs(roots: Optional[Iterable[Path]] = None) -> Iterator[Path]:
 
 
 _S32DS_VERSION_RE = re.compile(
-    r"^S32DS\.(?P<major>\d+)\.(?P<minor>\d+)(?:\.(?P<patch>\d+))?(?:_.*)?$",
+    r"^S32DS[._](?P<major>\d+)\.(?P<minor>\d+)(?:\.(?P<patch>\d+))?(?:_.*)?$",
     re.IGNORECASE,
 )
+
+_WELCOME_VERSION_RE = re.compile(
+    r"S32 Design Studio\b.*?\b(?P<major>\d+)\.(?P<minor>\d+)(?:\.(?P<patch>\d+))?",
+    re.IGNORECASE,
+)
+
+
+def _version_tuple(m: re.Match[str]) -> tuple[tuple[int, ...], str]:
+    major = int(m["major"])
+    minor = int(m["minor"])
+    patch = int(m["patch"] or 0)
+    label = f"{major}.{minor}" + (f".{patch}" if patch else "")
+    return (major, minor, patch), label
+
+
+def read_s32ds_version(root: Path) -> tuple[tuple[int, ...], str]:
+    """Version from ``<root>/Welcome.txt``, falling back to the folder name."""
+    try:
+        text = (Path(root) / "Welcome.txt").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        text = ""
+    m = _WELCOME_VERSION_RE.search(text)
+    if m:
+        return _version_tuple(m)
+    return parse_s32ds_version(Path(root).name)
 
 
 def parse_s32ds_version(dirname: str) -> tuple[tuple[int, ...], str]:
@@ -83,8 +109,4 @@ def parse_s32ds_version(dirname: str) -> tuple[tuple[int, ...], str]:
     m = _S32DS_VERSION_RE.match(dirname)
     if not m:
         return (), ""
-    major = int(m["major"])
-    minor = int(m["minor"])
-    patch = int(m["patch"] or 0)
-    label = f"{major}.{minor}" + (f".{patch}" if patch else "")
-    return (major, minor, patch), label
+    return _version_tuple(m)

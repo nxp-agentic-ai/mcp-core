@@ -45,6 +45,7 @@ from .models import (
     KnowledgeSettings,
     RerankerSettings,
     SearchSettings,
+    UiServerSettings,
 )
 
 
@@ -79,11 +80,13 @@ def _build_settings(raw_settings: dict, base_dir: Path | None = None) -> Knowled
     reranker_raw = raw.pop("reranker", {})
     search_raw = raw.pop("search", {})
     ann_raw = raw.pop("ann", {})
+    ui_raw = raw.pop("ui_server", {})
     corpora_raw = raw.pop("corpora", None)
     embedder = EmbedderSettings(**embedder_raw) if embedder_raw else EmbedderSettings()
     reranker = RerankerSettings(**reranker_raw) if reranker_raw else RerankerSettings()
     search = SearchSettings(**search_raw) if search_raw else SearchSettings()
     ann = AnnSettings(**ann_raw) if ann_raw else AnnSettings()
+    ui_server = UiServerSettings(**ui_raw) if ui_raw else UiServerSettings()
     corpora = _build_corpora(corpora_raw)
 
     if base_dir is not None:
@@ -102,6 +105,7 @@ def _build_settings(raw_settings: dict, base_dir: Path | None = None) -> Knowled
         reranker.cache = resolve_path(reranker.cache, base_dir)
 
 
+    raw.pop("config_file_path", None)  # never read from YAML; set by the loader/composer
     return KnowledgeSettings(
         **raw,
         embedder=embedder,
@@ -109,6 +113,7 @@ def _build_settings(raw_settings: dict, base_dir: Path | None = None) -> Knowled
         search=search,
         ann=ann,
         corpora=corpora,
+        ui_server=ui_server,
     )
 
 
@@ -123,7 +128,16 @@ def load_standalone_config(path: str | None = None) -> KnowledgeMcpServerConfig:
     p = Path(path).resolve()
     base_dir = p.parent
     data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    return _assemble(data, base_dir)
+    # Gateway-style config: the knowledge server lives under servers.knowledge.
+    gw_server = (data.get("servers") or {}).get("knowledge") if "settings" not in data else None
+    if isinstance(gw_server, dict):
+        server_data = {k: v for k, v in gw_server.items() if k != "disabled"}
+        if "logging" in data:
+            server_data.setdefault("logging", data["logging"])
+        data = server_data
+    cfg = _assemble(data, base_dir)
+    cfg.settings.config_file_path = str(p)
+    return cfg
 
 
 def build_mcp_server_config(

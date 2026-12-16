@@ -35,6 +35,7 @@ import hashlib
 import logging
 import math
 import time
+from datetime import timedelta
 from pathlib import Path
 import pyarrow as pa
 
@@ -44,6 +45,10 @@ from nxp.mcp.knowledge.db.models import SearchResult
 from nxp.mcp.knowledge.embeddings.base import EmbedderProvider
 
 logger = logging.getLogger(MCP_SERVER_NAME)
+
+#: Single source of truth for the LanceDB ``read_consistency_interval``
+#: used by every ``lancedb.connect`` call in the knowledge package.
+READ_CONSISTENCY_INTERVAL = timedelta(seconds=1)
 
 # ---------------------------------------------------------------------------
 # ANN index defaults
@@ -104,7 +109,7 @@ class KnowledgeStore:
         embedder: EmbedderProvider | None = None,
         *,
         connection=None,
-        group: str=None,
+        group: str | None = None,
     ) -> None:
         """Open or create a LanceDB-backed table.
 
@@ -131,7 +136,7 @@ class KnowledgeStore:
             import lancedb  # lazy import — only needed at runtime
 
             Path(db_path).mkdir(parents=True, exist_ok=True)
-            self._db = lancedb.connect(db_path)
+            self._db = lancedb.connect(db_path, read_consistency_interval=READ_CONSISTENCY_INTERVAL)
 
         self._collection = collection
         self._table = self._open_or_create_table(collection)
@@ -148,6 +153,36 @@ class KnowledgeStore:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _reopen_table(self) -> None:
+        """Re-open the table handle so it points at the latest version."""
+        self._table = self._db.open_table(self._collection)
+
+    def _retry(self, fn):
+        """Run read callable *fn*; on failure reopen the table and retry once.
+
+        A table handle is pinned to one table version. If another process
+        compacts the table and removes old versions (Optimize/cleanup), reads
+        through a stale handle fail because the old data files are gone.
+        Reopening picks up the latest version. *fn* must access
+        ``self._table`` at call time (not capture it) so the retry sees the
+        refreshed handle.
+        """
+        try:
+            return fn()
+        except Exception as exc:
+            logger.warning(
+                "Read on '%s' failed (%s); reopening table and retrying once",
+                self._collection, exc,
+            )
+            try:
+                self._reopen_table()
+            except Exception as reopen_exc:
+                logger.warning(
+                    "Reopen of table '%s' failed: %s", self._collection, reopen_exc
+                )
+                raise exc
+            return fn()
 
     def _open_or_create_table(self, name: str):
         existing = self._db.table_names(limit=1_000)
@@ -212,8 +247,8 @@ class KnowledgeStore:
         written before the signature existed contain only the file hash.
         """
         try:
-            tbl = (
-                self._table.search()
+            tbl = self._retry(
+                lambda: self._table.search()
                 .where(f"source = '{source}'")
                 .limit(1)
                 .select(["source_hash"])
@@ -278,6 +313,208 @@ class KnowledgeStore:
             logger.debug("delete: %s (ignored)", exc)
 
     # ------------------------------------------------------------------
+    # Public API - chunk browsing/editing (knowledge_ui support)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _escape(value: str) -> str:
+        """Escape a value for safe inclusion in a LanceDB SQL-like filter."""
+        return value.replace("'", "''")
+
+    def list_chunks(
+        self,
+        filter_text: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict:
+        """Return a page of chunks (vector excluded), optionally filtered.
+
+        Matches *filter_text* case-insensitively against the chunk text or
+        its source path. Results are sorted by ``(source, chunk_index)`` so
+        pagination is stable across calls.
+
+        Returns:
+            ``{"total": <int>, "items": [{id, source, chunk_index, text}, ...]}``
+        """
+        try:
+            where = None
+            if filter_text:
+                pat = self._like_pattern(filter_text)
+                where = (
+                    f"lower(text) LIKE '{pat}' ESCAPE '\\' "
+                    f"OR lower(source) LIKE '{pat}' ESCAPE '\\'"
+                )
+            def _run():
+                n = int(self._table.count_rows(where))
+                q = self._table.search()
+                if where:
+                    q = q.where(where)
+                t = (
+                    q.select(["id", "source", "chunk_index", "text"])
+                    .limit(max(limit, 0))
+                    .offset(max(offset, 0))
+                    .to_arrow()
+                )
+                return n, t
+
+            total, tbl = self._retry(_run)
+            rows = tbl.to_pylist()
+        except Exception as exc:
+            logger.warning("list_chunks('%s') failed: %s", self._collection, exc, exc_info=True)
+            return {"total": 0, "items": []}
+        # Order within the page only; the scan itself is in storage order.
+        rows.sort(key=lambda r: (r["source"], r["chunk_index"]))
+        return {"total": total, "items": rows}
+
+    @classmethod
+    def _like_pattern(cls, needle: str) -> str:
+        """Build an escaped, lower-cased ``%needle%`` LIKE pattern (escape char ``\\``)."""
+        s = needle.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return "%" + cls._escape(s) + "%"
+
+    def _source_counts(self, filter_text: str | None = None) -> pa.Table:
+        """Aggregate chunk counts per source in Arrow.
+
+        Only the ``source`` column is scanned (with the filter pushed down)
+        and grouped via ``Table.group_by``. Returns a table with columns
+        ``source`` and ``chunk_count`` sorted by source.
+        """
+        where = None
+        if filter_text:
+            where = f"lower(source) LIKE '{self._like_pattern(filter_text)}' ESCAPE '\\'"
+        def _scan():
+            q = self._table.search()
+            if where:
+                q = q.where(where)
+            return q.select(["source"]).limit(None).to_arrow()
+
+        tbl = self._retry(_scan)
+        agg = tbl.group_by("source").aggregate([("source", "count")])
+        agg = agg.rename_columns(
+            ["chunk_count" if n == "source_count" else n for n in agg.column_names]
+        )
+        return agg.select(["source", "chunk_count"]).sort_by("source")
+
+    def list_sources_page(
+        self,
+        filter_text: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict:
+        """Return a page of distinct sources with their chunk counts.
+
+        Returns:
+            ``{"total": <int>, "items": [{source, chunk_count}, ...]}``
+        """
+        try:
+            agg = self._source_counts(filter_text)
+        except Exception as exc:
+            logger.warning("list_sources('%s') failed: %s", self._collection, exc, exc_info=True)
+            return {"total": 0, "items": []}
+        start = max(offset, 0)
+        page = agg.slice(start, max(limit, 0))
+        return {"total": agg.num_rows, "items": page.to_pylist()}
+
+    def get_chunk(self, chunk_id: str) -> dict | None:
+        """Return ``{id, source, chunk_index, text}`` for *chunk_id*, or ``None``."""
+        try:
+            tbl = self._retry(
+                lambda: self._table.search()
+                .where(f"id = '{self._escape(chunk_id)}'")
+                .limit(1)
+                .select(["id", "source", "chunk_index", "text", "source_hash", "vector"])
+                .to_arrow()
+            )
+        except Exception as exc:
+            logger.warning("get_chunk('%s') failed: %s", chunk_id, exc, exc_info=True)
+            return None
+        if tbl.num_rows == 0:
+            return None
+        row = tbl.to_pylist()[0]
+        vector = row.pop("vector", None) or []
+        row["vector_dim"] = len(vector)
+        row["vector_preview"] = [float(v) for v in vector[:8]]
+        return row
+
+    def update_chunk_text(self, chunk_id: str, text: str, chunk_fn=None) -> dict:
+        """Replace the text (and recomputed embedding) of a single chunk.
+
+        The ``source_hash`` of the modified row is cleared so the owning
+        file is detected as changed and re-ingested on the next pipeline run.
+
+        Args:
+            chunk_id: Id of the chunk to update.
+            text:     New chunk text.
+            chunk_fn: Optional chunking callable (e.g. ``IngestionPipeline.chunk``).
+                      When given, the text must fit in a single chunk; the
+                      embedder would otherwise silently truncate it.
+
+        Raises:
+            KeyError:   if *chunk_id* does not exist.
+            ValueError: if *chunk_fn* is given and *text* needs more than one chunk.
+        """
+        existing = self.get_chunk(chunk_id)
+        if existing is None:
+            raise KeyError(f"Unknown chunk id: {chunk_id}")
+        if chunk_fn is not None:
+            n_chunks = len(chunk_fn(text))
+            if n_chunks > 1:
+                raise ValueError(
+                    f"Text is too large for a single chunk: chunking would produce "
+                    f"{n_chunks} chunks. Shorten the text or split it."
+                )
+        vector = self._embedder.embed([text])[0]
+        record = {
+            "id": existing["id"],
+            "source": existing["source"],
+            "chunk_index": existing["chunk_index"],
+            "text": text,
+            "vector": vector,
+            "source_hash": "no longer valid",
+        }
+        self._table.delete(f"id = '{self._escape(chunk_id)}'")
+        batch = pa.RecordBatch.from_pylist([record], schema=self._schema)
+        self._table.add(pa.Table.from_batches([batch]))
+        return {
+            "id": record["id"],
+            "source": record["source"],
+            "chunk_index": record["chunk_index"],
+            "text": record["text"],
+            "source_hash": record["source_hash"],
+            "vector_dim": len(vector),
+            "vector_preview": [float(v) for v in vector[:8]],
+        }
+
+    def delete_chunk(self, chunk_id: str) -> bool:
+        """Delete a single chunk by id. Returns ``True`` if it existed."""
+        existing = self.get_chunk(chunk_id)
+        if existing is None:
+            return False
+        self._table.delete(f"id = '{self._escape(chunk_id)}'")
+        return True
+
+    def schema_info(self) -> dict:
+        """Return ``{"collection", "group", "row_count", "fields": [...]}`` for this table."""
+        fields = []
+        for f in self._table.schema:
+            type_str = (
+                f"fixed_size_list<float32>[{self._embedder.dimension}]"
+                if f.name == "vector"
+                else str(f.type)
+            )
+            fields.append({"name": f.name, "type": type_str})
+        try:
+            rows = int(self._table.count_rows())
+        except Exception:
+            rows = 0
+        return {
+            "collection": self._collection,
+            "group": self._group,
+            "row_count": rows,
+            "fields": fields,
+        }
+
+    # ------------------------------------------------------------------
     # Public API - search
     # ------------------------------------------------------------------
 
@@ -305,6 +542,27 @@ class KnowledgeStore:
         return self.search_by_vector(query_vector, top_k=top_k)
 
     def search_by_vector(
+        self,
+        query_vector,
+        top_k: int = 5,
+        nprobes: int | None = None,
+        bypass_ann_index: bool = False,
+    ) -> list[SearchResult]:
+        """Semantic search with a pre-computed embedding (see :meth:`_search_by_vector_once`).
+
+        Retries once after reopening the table if the read fails, so a query
+        survives an Optimize/cleanup done by another process.
+        """
+        return self._retry(
+            lambda: self._search_by_vector_once(
+                query_vector,
+                top_k=top_k,
+                nprobes=nprobes,
+                bypass_ann_index=bypass_ann_index,
+            )
+        )
+
+    def _search_by_vector_once(
         self,
         query_vector,
         top_k: int = 5,
@@ -656,12 +914,10 @@ class KnowledgeStore:
     def list_sources(self) -> dict[str, int]:
         """Return a mapping of ``{source: chunk_count}`` for all indexed files."""
         try:
-            tbl = self._table.to_arrow().select(["source"])
-            sources = tbl.column("source").to_pylist()
-            counts: dict[str, int] = {}
-            for s in sources:
-                counts[s] = counts.get(s, 0) + 1
-            return counts
+            agg = self._source_counts()
+            return dict(
+                zip(agg.column("source").to_pylist(), agg.column("chunk_count").to_pylist())
+            )
         except Exception as exc:
             logger.warning("list_sources failed: %s", exc, exc_info=True)
             return {}
@@ -673,7 +929,7 @@ class KnowledgeStore:
         whether a table is linearly scanned or index-accelerated.
         """
         try:
-            total = self._table.count_rows()
+            total = self._retry(lambda: self._table.count_rows())
         except Exception:
             total = 0
         return {

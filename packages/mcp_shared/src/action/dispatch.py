@@ -32,7 +32,7 @@ from .models import (
     ActionOutcome,
     ResultNormalizer,
 )
-from .telemetry import action_span, mark_span_error, namespaced_tool_name
+from .telemetry import action_span, mark_span_error, namespaced_tool_name, record_payload_sizes
 from .validation import validate_jsonschema
 
 # Error codes are sourced from the shared registry (nxp.mcp.shared.action.errors)
@@ -216,24 +216,45 @@ async def execute_action(
                 },
             )
 
+        # The dispatcher's own deadline. Kept as an explicit object (rather than
+        # asyncio.wait_for) so a timeout can be attributed correctly: on
+        # Python 3.11+ asyncio.TimeoutError IS the builtin TimeoutError, so a
+        # handler whose own socket read timed out raises exactly the same
+        # exception class as an expired dispatcher deadline. Only
+        # ``deadline.expired()`` tells the two apart.
+        deadline: asyncio.Timeout | None = None
         try:
             invoke_coro = _invoke_handler(
                 action_executable,
                 session_manager=session_manager,
                 params_object=params_object,
             )
-            raw_result = (
-                await asyncio.wait_for(invoke_coro, timeout=timeout_seconds)
-                if timeout_seconds is not None
-                else await invoke_coro
-            )
-        except asyncio.TimeoutError:
+            if timeout_seconds is not None:
+                async with asyncio.timeout(timeout_seconds) as deadline:
+                    raw_result = await invoke_coro
+            else:
+                raw_result = await invoke_coro
+        except TimeoutError as exc:
+            if deadline is not None and deadline.expired():
+                return ActionOutcome(
+                    error_code=errors.ACTION_TIMEOUT,
+                    error_message=errors.ErrorLabel.ACTION_TIMEOUT,
+                    error_details={
+                        "message": f"Action '{contract.name}' timed out after {timeout_seconds} seconds.",
+                        "timeout_seconds": timeout_seconds,
+                        "timeout_source": "dispatcher",
+                    },
+                )
+            # The handler raised a timeout of its own (for example a socket
+            # read timeout it did not translate). The dispatcher limit did not
+            # expire, so it must not be named as the cause or its value
+            # reported as the duration.
             return ActionOutcome(
                 error_code=errors.ACTION_TIMEOUT,
                 error_message=errors.ErrorLabel.ACTION_TIMEOUT,
                 error_details={
-                    "message": f"Action '{contract.name}' timed out after {timeout_seconds} seconds.",
-                    "timeout_seconds": timeout_seconds,
+                    "message": f"Action '{contract.name}' timed out: {exc}",
+                    "timeout_source": "handler",
                 },
             )
         except ActionExecutionError as exc:
@@ -284,7 +305,13 @@ async def execute_action(
             error_message=outcome.error_message,
             error_details=outcome.error_details,
         )
-        return _finalize(outcome)
+        finalized = _finalize(outcome)
+        record_payload_sizes(
+            span,
+            request={"action_name": action_name, "params": params},
+            response=finalized.to_response(),
+        )
+        return finalized
 
 
 def _outcome_from_execution_error(exc: ActionExecutionError) -> ActionOutcome:

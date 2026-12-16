@@ -163,5 +163,21 @@ def create_mcp_server(config) -> FastMCP:
     register_tools(server, config, registry, pipeline, reranker=reranker)
     register_resources(server, config, registry, pipeline)
 
+    # --- optional: HTTP backend (stopped automatically at process exit) ----
+    # The UI and instance registry are optional extras: a failure here (including a
+    # missing optional dependency at import time) must never stop the MCP server.
+    try:
+        from nxp.mcp.knowledge.server.ui_backend import start_ui_backend
+        start_ui_backend(config, embedder=embedder)
+    except Exception:  # noqa: BLE001
+        logger.exception("UI backend unavailable; continuing without it")
+
+    # --- instance registry (OS-locked file; lets the UI list instances) ----
+    try:
+        from nxp.mcp.knowledge.server.instances import register_instance
+        register_instance(config)
+    except Exception:  # noqa: BLE001
+        logger.exception("Instance registry unavailable; continuing without it")
+
     logger.info("Knowledge server ready")
     return server

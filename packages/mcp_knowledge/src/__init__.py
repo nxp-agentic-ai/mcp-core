@@ -10,9 +10,10 @@
 # use the software.
 
 from .metadata import MCP_SERVER_NAME, MCP_SERVER_VERSION, MCP_SERVER_DESCRIPTION
-from .server import build_mcp_server_config, create_mcp_server, run_stdio
+from .server import build_mcp_server_config, create_mcp_server, run_stdio, register_http_routes
 
 __all__ = [
+    "register_http_routes",
     "MCP_SERVER_NAME",
     "MCP_SERVER_VERSION",
     "MCP_SERVER_DESCRIPTION",

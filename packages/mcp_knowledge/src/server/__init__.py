@@ -12,8 +12,10 @@
 from .factory import build_mcp_server_config, create_mcp_server
 from .stdio import run_stdio
 from .registration import register_tools, register_resources
+from .ui_backend import register_http_routes
 
 __all__ = [
+    "register_http_routes",
     "build_mcp_server_config",
     "create_mcp_server",
     "run_stdio",

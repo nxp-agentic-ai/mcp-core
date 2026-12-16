@@ -15,7 +15,7 @@ import logging
 from nxp.mcp.shared.action import StandardizingServer
 
 from nxp.mcp.knowledge.metadata.server import MCP_SERVER_NAME
-from nxp.mcp.knowledge.tools import register_search_tool, register_ingest_tools
+from nxp.mcp.knowledge.tools import register_search_tool, register_ingest_tools, register_ui_tools
 from nxp.mcp.knowledge.resources import register_info_resources
 
 _logger = logging.getLogger(MCP_SERVER_NAME)
@@ -48,6 +48,8 @@ def register_tools(server, config, registry, pipeline, reranker=None) -> None:
     )
     if config.settings.mutable:
         register_ingest_tools(standardized, pipeline)
+    if config.settings.ui_server.enabled:    
+        register_ui_tools(standardized, config)
 
 
 def register_resources(server, config, registry, pipeline) -> None:

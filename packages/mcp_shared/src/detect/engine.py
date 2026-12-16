@@ -137,9 +137,6 @@ def _scan(spec: DetectorSpec, registry: DetectorRegistry) -> list[DetectedTool]:
     found: list[tuple[tuple[int, ...], DetectedTool]] = []
     for base in _search_bases(spec, registry):
         for candidate in _candidate_dirs(base, pattern):
-            version_key, version_label = (
-                spec.version_from(candidate.name) if spec.version_from else ((), "")
-            )
             executable = _find_executable(candidate, spec)
             if spec.executables and executable is None:
                 # The folder is there but the application is not, so this is not
@@ -151,6 +148,12 @@ def _scan(spec: DetectorSpec, registry: DetectorRegistry) -> list[DetectedTool]:
                     ", ".join(spec.executables),
                 )
                 continue
+            if spec.version_from_path:
+                version_key, version_label = spec.version_from_path(candidate)
+            elif spec.version_from:
+                version_key, version_label = spec.version_from(candidate.name)
+            else:
+                version_key, version_label = (), ""
             found.append(
                 (
                     version_key,

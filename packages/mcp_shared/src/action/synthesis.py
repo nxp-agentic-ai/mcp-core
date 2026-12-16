@@ -36,13 +36,48 @@ from .models import (
     action_parameters_from_openrpc,
     category_from_openrpc,
 )
-from ..rpc import RpcClient, RpcError
+from ..rpc import RpcClient, RpcError, RpcTimeoutError
 
 # Reserved OpenRPC discovery method; never surfaced as an action.
 RESERVED_DISCOVER_METHOD = "rpc.discover"
 
 # Error code used when a forwarded backend call fails.
 FORWARD_ERROR_CODE = errors.FORWARD_ERROR
+
+# Agent-facing hint attached to a per-call timeout. The backend received the
+# request and may still complete it, so an automatic retry could apply the
+# same change twice.
+CALL_TIMEOUT_HINT = (
+    "The backend did not answer within the per-call JSON-RPC timeout, but it "
+    "received the request and may still complete it. Check the current state "
+    "before retrying; a blind retry can apply the same change twice."
+)
+
+
+def call_timeout_error(exc: RpcTimeoutError, method_name: str) -> ActionExecutionError:
+    """Map a per-call JSON-RPC timeout onto a structured ACTION_TIMEOUT.
+
+    Reports the timeout that was actually used for this call (not any outer
+    dispatcher limit) and marks the error as not retryable, because the
+    backend may still finish the call after the client stopped waiting.
+    """
+
+    return ActionExecutionError(
+        errors.ACTION_TIMEOUT,
+        errors.ErrorLabel.ACTION_TIMEOUT,
+        error_details={
+            "message": (
+                f"Action '{method_name}' got no response within {exc.timeout:g} "
+                "seconds (per-call JSON-RPC timeout). It may still complete."
+            ),
+            "timeout_seconds": exc.timeout,
+            "timeout_source": "jsonrpc_call",
+            "may_have_completed": True,
+            "hint": CALL_TIMEOUT_HINT,
+        },
+        error_type=str(errors.ErrorType.TIMEOUT_ERROR),
+        retryable=False,
+    )
 
 
 def example_from_openrpc(method_detail: dict) -> dict[str, Any] | None:
@@ -99,11 +134,15 @@ def make_method_handler(client: RpcClient, method_name: str):
     The blocking ``RpcClient.call`` runs in a worker thread so the event loop is
     not stalled. Transport / validation / JSON-RPC errors are translated into
     ``ActionExecutionError`` so the shared dispatcher reports a structured error.
+    A per-call timeout becomes a non-retryable ACTION_TIMEOUT that reports the
+    timeout actually used (see :func:`call_timeout_error`).
     """
 
     async def _handler(params: dict[str, Any]) -> Any:
         try:
             return await asyncio.to_thread(lambda: client.call(method_name, **(params or {})))
+        except RpcTimeoutError as exc:
+            raise call_timeout_error(exc, method_name) from exc
         except ValueError as exc:
             # Client-side validation failure (missing/unknown/typed param).
             raise ActionExecutionError(

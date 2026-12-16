@@ -41,8 +41,24 @@ def mount_mcp_servers(gateway_server, gateway_config, registry=None) -> list[str
             typed_config = module.build_mcp_server_config(
                 raw_config, base_dir=gateway_config.base_dir
             )
+            # Let the server know which file it was configured from (used by the
+            # knowledge UI to display and save the configuration).
+            cfg_path = getattr(gateway_config, "config_file_path", None)
+            settings_obj = getattr(typed_config, "settings", None)
+            if cfg_path and settings_obj is not None and hasattr(settings_obj, "config_file_path"):
+                settings_obj.config_file_path = str(cfg_path)
+            # In HTTP mode the knowledge UI is served on the MCP HTTP port
+            # (see runtime/http.py) instead of its own ui_server host/port.
+            ui_obj = getattr(settings_obj, "ui_server", None)
+            if ui_obj is not None and hasattr(ui_obj, "shared_http"):
+                ui_obj.shared_http = getattr(gateway_config, "http", None) is not None
             mcp_server = module.create_mcp_server(typed_config)
             gateway_server.mount(mcp_server)
+            # Optional hook: servers with a web UI add their routes to the root
+            # server so they share the MCP HTTP host/port.
+            register_routes = getattr(module, "register_http_routes", None)
+            if callable(register_routes) and getattr(gateway_config, "http", None) is not None:
+                register_routes(gateway_server)
             mounted.append(server_name)
         except Exception:
             if gateway_config.gateway.strict_startup:

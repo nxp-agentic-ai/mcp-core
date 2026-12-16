@@ -220,6 +220,31 @@ class CorpusSettings:
 
 
 @dataclass(slots=True)
+class UiServerSettings:
+    """Optional HTTP backend (API + UI) started together with the MCP server.
+
+    When ``enabled`` is True the knowledge MCP server starts the FastAPI
+    backend in a background thread of the same process and stops it when the
+    MCP server exits.
+
+    ``host`` / ``port`` apply only when the MCP server runs over stdio. When
+    the gateway runs in HTTP mode, the UI and API are served on the MCP HTTP
+    host and port and these two values are ignored. ``shared_http`` is set at
+    runtime by the gateway (not a YAML option).
+    """
+
+    enabled: bool = False
+    port: int = 9933
+    host: str = "127.0.0.1"
+    cors_origins: list = field(default_factory=list)
+    shared_http: bool = False   # runtime only: set by the gateway composer in HTTP mode
+
+    def __post_init__(self) -> None:
+        if not 0 <= int(self.port) <= 65535:
+            raise ValueError(f"ui_server.port must be 0..65535, got {self.port}")
+
+
+@dataclass(slots=True)
 class KnowledgeSettings:
     """Top-level knowledge server settings.
 
@@ -231,6 +256,7 @@ class KnowledgeSettings:
     """
 
     db_path: str = "knowledge_db"
+    config_file_path : str = ""  # Set by the config loader (not read from YAML): path of the loaded config.
     corpora: list = field(default_factory=list)
     chunk_size: int = 400
     chunk_overlap: int = 64
@@ -239,6 +265,7 @@ class KnowledgeSettings:
     search: SearchSettings = field(default_factory=SearchSettings)
     ann: AnnSettings = field(default_factory=AnnSettings)
     mutable: bool = False           # when True, ingest/remove tools are registered; False = read-only KB
+    ui_server: UiServerSettings = field(default_factory=UiServerSettings)
 
     def __post_init__(self) -> None:
         if self.chunk_size < 1:
